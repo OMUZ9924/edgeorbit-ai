@@ -205,6 +205,39 @@ footer{border-top:1px solid rgba(255,255,255,.08);padding:20px 5%;font-size:12px
     <div class="kpi"><div class="v" id="k-hz">—</div><div class="l" id="kl3"></div></div>
     <div class="kpi"><div class="v" id="k-water">—</div><div class="l" id="kl4"></div></div>
   </div>
+  <div class="card" style="margin-top:18px;padding:16px;border:1px solid rgba(0,229,255,.35);background:rgba(15,23,42,.55)">
+    <div class="ribbon" style="margin-bottom:8px">MERGED CORE · SAR ONNX (4.3 KB) + FAO-56 + VSD + EDGE SYNC</div>
+    <h3 style="margin:4px 0 12px">AgroOrbit Unified Edge-AI Engine (Sentinel-1 SAR VWC + Phenology + FAO-56)</h3>
+    <div class="grid2">
+      <div>
+        <div class="ctl">
+          <label>Crop (Mediterranean FAO-56)
+            <select id="eoCrop">
+              <option value="Olive">Olive (Ain Defla / Mitidja)</option>
+              <option value="Citrus">Citrus (Mitidja)</option>
+              <option value="Wheat">Wheat / Cereal</option>
+              <option value="Potato">Potato</option>
+              <option value="Tomato">Tomato</option>
+            </select>
+          </label>
+        </div>
+        <div class="ctl"><label>Sentinel-1 VV (dB): <b id="eoVvV">-9.5 dB</b><input type="range" id="eoVv" min="-16" max="-5" step="0.2" value="-9.5"></label></div>
+        <div class="ctl"><label>Sentinel-1 VH (dB): <b id="eoVhV">-17.8 dB</b><input type="range" id="eoVh" min="-24" max="-11" step="0.2" value="-17.8"></label></div>
+        <div class="ctl"><label>Sentinel-2 NDVI: <b id="eoNdviV">0.62</b><input type="range" id="eoNdvi" min="0.10" max="0.85" step="0.02" value="0.62"></label></div>
+        <div class="ctl"><label>ET₀ (mm/day): <b id="eoEt0V">5.2 mm/d</b><input type="range" id="eoEt0" min="2.0" max="8.0" step="0.2" value="5.2"></label></div>
+      </div>
+      <div>
+        <div class="grid4" style="grid-template-columns:repeat(2,1fr);margin-bottom:10px">
+          <div class="kpi e"><div class="v" id="eoVwc">—</div><div class="l">SAR VWC (%)</div></div>
+          <div class="kpi"><div class="v" id="eoStage">—</div><div class="l">Phenology Stage</div></div>
+          <div class="kpi e"><div class="v" id="eoVsd">—</div><div class="l">VSD Pump Duty</div></div>
+          <div class="kpi"><div class="v" id="eoDeficit">—</div><div class="l">8-Day Deficit</div></div>
+        </div>
+        <div class="stat-line" id="eoAdv" style="margin-bottom:8px">Loading SAR ONNX model…</div>
+        <pre id="eoPatch" style="margin:0;padding:10px;border-radius:8px;background:#020617;color:#38bdf8;font-size:11.5px;overflow-x:auto;border:1px solid rgba(56,189,248,.25)"></pre>
+      </div>
+    </div>
+  </div>
   <h3 style="margin:20px 0 10px" id="t-smsH"></h3>
   <div class="row" style="margin-bottom:10px">
     <button class="btn ghost" id="smsFR">🇫🇷 SMS Français</button>
@@ -800,8 +833,71 @@ setInterval(()=>{
   log('term3',`[MODBUS #${mbSeq}] {"addr":1,"reg":40001,"cwsi":${cws},"vsd_hz":${hz},"pv_w":3150,"bat_v":6.4,"lora_rssi":-87}`,'ok');
 },1800);
 
+/* ================= MERGED SAR ONNX + FAO-56 + EDGE SYNC ================= */
+const KC_MED = {
+  Olive: {sowing:0.50, vegetative:0.65, reproductive:0.70, maturity:0.55},
+  Citrus: {sowing:0.65, vegetative:0.70, reproductive:0.75, maturity:0.70},
+  Wheat: {sowing:0.35, vegetative:0.85, reproductive:1.15, maturity:0.45},
+  Potato: {sowing:0.50, vegetative:0.85, reproductive:1.15, maturity:0.75},
+  Tomato: {sowing:0.45, vegetative:0.85, reproductive:1.15, maturity:0.80}
+};
+let SAR_SESS = null;
+async function loadSarOnnx(){
+  if(location.protocol==='file:'||typeof ort==='undefined') return;
+  try{ SAR_SESS = await ort.InferenceSession.create('models/soil_moisture_sar_mlp.onnx',{executionProviders:['wasm']}); }
+  catch(e){ console.warn('SAR ONNX load:', e); }
+}
+function eoStageFromNdvi(ndvi){
+  if(ndvi < 0.20) return 'sowing';
+  if(ndvi < 0.45) return 'vegetative';
+  if(ndvi < 0.68) return 'reproductive';
+  return 'maturity';
+}
+async function updateMergedEngine(){
+  const crop=$('eoCrop').value, vv=parseFloat($('eoVv').value), vh=parseFloat($('eoVh').value),
+        ndvi=parseFloat($('eoNdvi').value), et0=parseFloat($('eoEt0').value);
+  $('eoVvV').textContent=vv.toFixed(1)+' dB';
+  $('eoVhV').textContent=vh.toFixed(1)+' dB';
+  $('eoNdviV').textContent=ndvi.toFixed(2);
+  $('eoEt0V').textContent=et0.toFixed(1)+' mm/d';
+
+  let vwc = 22.0 + (vv + 10.0)*1.35 + (vh + 18.0)*0.85;
+  let engineTag = 'Fallback analytical';
+  if(SAR_SESS){
+    const feats = new Float32Array([36.95, vh, vv, 36.95, vv-3.5, vh-4.5, vv-5.8, vh+1.8, vv-vh]);
+    const out = await SAR_SESS.run({sar_features: new ort.Tensor('float32', feats, [1, 9])});
+    vwc = Number(Object.values(out)[0].data[0]);
+    engineTag = 'ONNX Runtime Web (soil_moisture_sar_mlp.onnx · 4.3 KB)';
+  }
+  vwc = Math.max(4, Math.min(50, vwc));
+  const stage = eoStageFromNdvi(ndvi);
+  const kc = (KC_MED[crop]||KC_MED.Olive)[stage];
+  const etc = kc * et0;
+  const gap = Math.max(0, 28.0 - vwc);
+  const credit = Math.max(0, (vwc - 28.0)*0.25);
+  const dailyDef = Math.max(0, etc - 0.8 - credit + gap*0.12);
+  const def8 = +(dailyDef*8).toFixed(2);
+  let adv = 'No action', duty = 0;
+  if(def8 > 15){ adv = 'Urgent irrigation'; duty = Math.min(100, Math.round(55 + Math.min(45, def8))); }
+  else if(def8 > 5){ adv = 'Light irrigation'; duty = Math.round(25 + (def8 - 5)*3); }
+
+  $('eoVwc').textContent = vwc.toFixed(1)+' %';
+  $('eoStage').textContent = stage;
+  $('eoVsd').textContent = duty+' %';
+  $('eoDeficit').textContent = def8.toFixed(1)+' mm';
+  $('eoAdv').textContent = `${adv} · Kc=${kc.toFixed(2)} · ETc=${etc.toFixed(2)} mm/d · ${engineTag}`;
+  const patch = {
+    field_id:'AIN_DEFLA_Z1', crop, stage, sar_vwc_pct:+vwc.toFixed(2),
+    ndvi:+ndvi.toFixed(2), et0_mm_day:+et0.toFixed(1),
+    vsd_pump_duty_pct:duty, advisory:adv, model:'soil_moisture_sar_mlp.onnx'
+  };
+  const jsonStr = JSON.stringify(patch);
+  $('eoPatch').textContent = `// Offline EdgePatch (${jsonStr.length} bytes — 4G/LoRaWAN)\n` + JSON.stringify(patch, null, 2);
+}
+['eoCrop','eoVv','eoVh','eoNdvi','eoEt0'].forEach(id=>$(id).addEventListener('input',()=>updateMergedEngine()));
+
 /* init — data first, then UI (setLang triggers inference & drawing) */
-Promise.all([loadS2(), loadNIR()]).then(()=>loadORT()).then(()=>{ setLang('fr'); drawSR(); });
+Promise.all([loadS2(), loadNIR()]).then(()=>Promise.all([loadORT(), loadSarOnnx()])).then(()=>{ setLang('fr'); drawSR(); updateMergedEngine(); });
 </script>
 </body>
 </html>
