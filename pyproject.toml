@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edgeorbit-core"
+version = "0.1.0"
+description = "EdgeOrbit AI / AgroOrbit unified Sentinel-1 SAR + FAO-56 + ONNX Edge inference pipeline"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "scikit-learn>=1.5",
+    "onnx>=1.16",
+    "skl2onnx>=1.17",
+    "onnxruntime>=1.19",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
